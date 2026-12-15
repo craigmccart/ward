@@ -15,7 +15,10 @@ is the downloaded upstream corpora.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- The release workflow now verifies the Marketplace Latest badge and version
+  picker after publishing to PyPI and GitHub.
 
 ## [0.3.2] - 2026-08-11
 

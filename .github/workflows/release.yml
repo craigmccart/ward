@@ -138,3 +138,19 @@ jobs:
           files: dist/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+
+  # The default GitHub token creates the release, so a separate release
+  # event workflow would not run. Keep verification independently retryable.
+  marketplace:
+    needs: github-release
+    if: github.event_name == 'push' && github.repository == 'craigmccart/ward'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify the public Marketplace listing
+        run: python3 .github/check_marketplace.py "$GITHUB_REF_NAME"
