@@ -4,115 +4,137 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # Run from main to check the build and PyPI identity without releasing.
+  workflow_dispatch:
 
-# Least privilege at workflow scope, granted per job below. Previously both
-# contents:write and id-token:write applied to every job, so the build job -
-# which resolves hatchling and its whole transitive tree fresh from PyPI with
-# no pins - held a push-capable token AND could mint a PyPI OIDC token from
-# outside the protected `pypi` environment.
 permissions: {}
 
 jobs:
   build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # Nothing in this job pushes, so do not leave a credential in
-          # .git/config for the dependency tree to find.
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Build distribution
+      - name: Check the release version and source
+        env:
+          PYPI_READY: ${{ vars.PYPI_READY }}
         run: |
-          python -m pip install --upgrade pip build
-          python -m build
-
-      - name: The artefact must be one the publish step can actually accept
-        # v0.3.1 built green and died at the upload, after the GitHub Release
-        # had already been created - leaving a tag whose action.yml required a
-        # `ward-scanner` version PyPI did not have. The failure belongs here,
-        # where it costs a re-tag and nothing else.
-        #
-        # `twine check` alone would NOT have caught it: the twine resolved
-        # here is current and accepts 2.5 quite happily. What matters is the
-        # twine inside pypa/gh-action-pypi-publish, which is older. So assert
-        # the metadata version explicitly and keep the two coupled on purpose.
-        # When the publish action ships a newer twine, raise both this and the
-        # hatchling bound in pyproject.toml together.
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade twine
-          python -m twine check dist/*
-          metadata=$(python - <<'PY'
-          import glob, re, zipfile
-          wheel = glob.glob("dist/*.whl")[0]
-          with zipfile.ZipFile(wheel) as z:
-              name = next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))
-              text = z.read(name).decode("utf-8", "replace")
-          print(re.search(r"^Metadata-Version:\s*(\S+)", text, re.M).group(1))
-          PY
-          )
-          echo "Metadata-Version: ${metadata}"
-          case "${metadata}" in
-            2.1|2.2|2.3|2.4) ;;
-            *)
-              echo "::error::Built Metadata-Version ${metadata}, which the publish action's twine will reject. Pin hatchling lower in pyproject.toml, or raise this guard once the action ships a newer twine."
+          if [[ "$PYPI_READY" != true ]]; then
+            echo "::error::PyPI publishing is disabled. Check PYPI_READY."
+            exit 1
+          fi
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            git merge-base --is-ancestor HEAD origin/main
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::The Git tag must match the Ward version."
               exit 1
-              ;;
-          esac
+            fi
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Test the release checkout
+        run: |
+          python -m pip install ".[dev]" build
+          python -m ruff check src tests
+          python -m ruff format --check src tests
+          python -m mypy src/ward
+          python -m pytest --cov=src/ward --cov-report=term
+
+      - name: Build and verify both distributions
+        # Match the upload action's requirements/runtime.txt. A newer local
+        # Twine once passed metadata that the actual uploader rejected.
+        run: |
+          python -m build
+          test -f "dist/ward_scanner-$VERSION-py3-none-any.whl"
+          test -f "dist/ward_scanner-$VERSION.tar.gz"
+          python -m venv "$RUNNER_TEMP/upload-check"
+          "$RUNNER_TEMP/upload-check/bin/pip" install twine==7.0.0 packaging==26.2
+          "$RUNNER_TEMP/upload-check/bin/twine" check --strict dist/*
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
 
   publish-pypi:
-    # Only runs once you've set the repo variable PYPI_READY=true AND
-    # configured a trusted publisher at https://pypi.org for this repo.
-    # Until then this job is skipped so tag pushes don't fail the workflow.
-    if: vars.PYPI_READY == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      # Only the trusted-publisher exchange. No repo write of any kind.
       id-token: write
     environment:
       name: pypi
-      url: https://pypi.org/p/ward-scanner
+      url: https://pypi.org/project/ward-scanner/
     steps:
+      - name: Check PyPI trusted publishing without uploading
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        # Exchange the GitHub identity, check the response and discard the
+        # short-lived credential. No package or checkout is present here.
+        run: |
+          curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=pypi" |
+            jq -ce 'select(.value | length > 0) | {token: .value}' |
+            curl -fsS -H 'Content-Type: application/json' --data-binary @- \
+              https://pypi.org/_/oidc/mint-token |
+            jq -e '.success == true and (.token | length > 0)' >/dev/null
+          echo "PyPI accepted the workflow identity. No files were uploaded."
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: github.event_name == 'push'
         with:
           name: dist
           path: dist
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        if: github.event_name == 'push'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist
 
   github-release:
-    needs: build
+    if: github.event_name == 'push'
+    needs: publish-pypi
     runs-on: ubuntu-latest
     permissions:
-      # Creating the release needs contents:write, and nothing else.
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dist
           path: dist
+
+      - name: Verify PyPI serves the same files
+        shell: bash
+        run: |
+          cd dist
+          for delay in 0 5 10 20 30; do
+            sleep "$delay"
+            if curl -fsS "https://pypi.org/pypi/ward-scanner/${GITHUB_REF_NAME#v}/json" |
+              jq -er '.urls[] | "\(.digests.sha256) *\(.filename)"' |
+              sort | diff - <(sha256sum --binary -- * | sort); then
+              exit 0
+            fi
+          done
+          echo "::error::PyPI files did not match the release build."
+          exit 1
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           files: dist/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
