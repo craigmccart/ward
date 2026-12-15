@@ -1,22 +1,6 @@
 [build-system]
-# PINNED, and the upper bound is load-bearing.
-#
-# The release job installs `build` and lets it resolve this fresh from PyPI on
-# every run, so the artefact depended on whatever was published that day.
-# hatchling 1.32.0 started emitting `Metadata-Version: 2.5`, and the twine
-# inside the pinned pypa/gh-action-pypi-publish rejects it:
-#
-#   InvalidDistribution: Invalid distribution metadata: '2.5' is not a valid
-#   metadata version
-#
-# v0.3.1 built green, produced a GitHub Release, and failed at the upload -
-# leaving a tag whose action.yml required `ward-scanner>=0.3.1` from a PyPI
-# that did not have it. Nothing was wrong with the code; the build was simply
-# not reproducible, which for a security tool is its own defect.
-#
-# 2.5 is a perfectly valid metadata version. The constraint is twine's, not
-# ours, so raise this bound once the publish action ships a twine that accepts
-# it - the guard in .github/workflows/release.yml will say so.
+# Keep the build backend bounded. The release workflow checks both files
+# with the same Twine and packaging versions as the PyPI upload action.
 requires = ["hatchling>=1.27,<1.34"]
 build-backend = "hatchling.build"
 
