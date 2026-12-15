@@ -70,11 +70,19 @@ compare its `requirements/runtime.txt` with the check in `release.yml`.
 
 ## GitHub Marketplace (the Action)
 
-The versioned Action is available from the Git tag. Check the
-[Marketplace listing](https://github.com/marketplace/actions/ward-pre-agent-metadata-scanner)
-after each release. If the listing still points to an older version, edit
-the new release on GitHub, select **Publish this Action to the GitHub
-Marketplace**, choose **Security** and save.
+After a successful tag release, the read-only **marketplace** job checks
+[Ward on Marketplace](https://github.com/marketplace/actions/ward-pre-agent-metadata-scanner).
+GitHub can display a tag as **Latest** before it appears under **Choose a
+version**. The job checks both for up to five minutes of indexing delay.
+Dry runs skip it. There is no daily check.
+
+If this job fails, PyPI and the GitHub release have already succeeded.
+Check the listing and **Use latest version**. Confirm this is still the
+latest stable release before following the edit link from the failed job.
+If publication is missing, select **Publish this Action to the GitHub
+Marketplace**, choose **Security** and **Code review** and save. If already
+selected, check for an indexing delay or a change to GitHub's page format.
+Rerun only the failed job. Do not push the tag again or republish to PyPI.
 
 ## Notes
 
